@@ -1,0 +1,154 @@
+"""Testes: python -m unittest -v   |   Amostra visual: python test_statusline.py demo [colunas]"""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+import statusline as s
+
+AQUI = os.path.dirname(os.path.abspath(__file__))
+AGORA = 1798073813.0
+
+
+def exemplo(agora=AGORA):
+    return {
+        "session_id": "teste", "session_name": "Statusline da Vaula",
+        "cwd": AQUI, "workspace": {"current_dir": AQUI},
+        "model": {"display_name": "Opus 5.6 (1M context)"}, "effort": {"level": "max"},
+        "cost": {"total_cost_usd": 71.6, "total_duration_ms": 12277000,
+                 "total_api_duration_ms": 11645000, "total_lines_added": 812, "total_lines_removed": 97},
+        "context_window": {"total_input_tokens": 460000, "used_percentage": 46,
+                           "context_window_size": 1000000,
+                           "current_usage": {"cache_read_input_tokens": 182600,
+                                             "cache_creation_input_tokens": 2200}},
+        "prompt_cache": {"warm": True, "hit_ratio": 0.987, "expires_at": agora + 3000, "misses": 2},
+        "rate_limits": {"five_hour": {"used_percentage": 42, "resets_at": agora + 2.6 * 3600},
+                        "seven_day": {"used_percentage": 71, "resets_at": agora + 3 * 86400}},
+    }
+
+
+def historico_exemplo(agora=AGORA):
+    custos, total = [], 55.0
+    for i in range(60):
+        total += (0.1, 0.5, 0.0, 0.9, 0.2)[(i // 6) % 5]
+        custos.append([agora - 3600 + i * 60, total])
+    return {"custo": custos, "contexto": [400000 + i * 3000 + (i * i * 7919) % 2500 for i in range(21)]}
+
+
+def sem_cor(texto):
+    return s.ANSI.sub("", texto)
+
+
+class Calculos(unittest.TestCase):
+    def test_projecao(self):
+        passada, previsto, esgota = s.projecao(25, AGORA + 9000, 18000, AGORA)
+        self.assertEqual((passada, previsto, esgota), (0.5, 50, None))
+        _, previsto, esgota = s.projecao(80, AGORA + 9000, 18000, AGORA)
+        self.assertEqual(previsto, 160)
+        self.assertAlmostEqual(esgota, AGORA + 2250)   # 80% em 9000 s; faltam 20%
+
+    def test_projecao_cedo_demais_ou_vencida(self):
+        self.assertIsNone(s.projecao(3, AGORA + 17900, 18000, AGORA)[1])
+        self.assertEqual(s.projecao(3, AGORA - 1, 18000, AGORA), (None, None, None))
+
+    def test_custo_por_hora(self):
+        fatias, hora = s.ritmo_custo([[AGORA - 1800, 10], [AGORA - 900, 12], [AGORA, 15]], AGORA)
+        self.assertAlmostEqual(sum(fatias), 5)
+        self.assertAlmostEqual(hora, 10)
+
+    def test_custo_ja_acumulado_nao_vira_ritmo(self):
+        h = s.atualizar_historico({}, 71.6, 1000, AGORA)
+        self.assertEqual(s.ritmo_custo(h["custo"], AGORA + 10), ([0.0] * s.FATIAS_CUSTO, None))
+
+    def test_historico_limitado_e_zerado_no_clear(self):
+        h = {}
+        for i in range(1000):
+            h = s.atualizar_historico(h, i * 0.1, i + 1, AGORA + i * 30)
+        self.assertLessEqual(len(h["custo"]), 122)
+        self.assertEqual(len(h["contexto"]), s.RESPOSTAS_CTX + 1)
+        self.assertEqual(s.atualizar_historico(h, 0, 5, AGORA + 40000)["custo"], [[AGORA + 40000, 0]])
+
+    def test_ritmo_contexto_recomeca_na_compactacao(self):
+        self.assertEqual(s.ritmo_contexto([100, 900, 1700, 200, 210, 220, 230]), 10)
+        self.assertIsNone(s.ritmo_contexto([100, 200]))
+
+    def test_horario_de_brasilia(self):
+        meia_noite_utc = 1798070400   # 2026-12-24T00:00Z
+        self.assertEqual(s.horario(meia_noite_utc, meia_noite_utc), "21h00")
+        self.assertEqual(s.horario(meia_noite_utc + 86400, meia_noite_utc), "qui 21h00")
+
+    def test_formatos(self):
+        self.assertEqual([s.tokens(n) for n in (94, 2200, 99_960, 460_000, 999_600)],
+                         ["94", "2,2k", "100k", "460k", "1,0M"])
+        self.assertEqual([s.duracao(x) for x in (59, 3700, 90000)], ["0 min", "1h01", "1d 1h"])
+
+
+class Painel(unittest.TestCase):
+    def test_cabe_em_qualquer_largura(self):
+        for colunas in range(40, 201):
+            texto = s.painel(exemplo(), historico_exemplo(),
+                             {"branch": "main", "alterados": 3}, colunas, AGORA)
+            for linha in texto.split("\n"):
+                self.assertLessEqual(s.largura(linha), colunas - 4, (colunas, sem_cor(linha)))
+
+    def test_barras_tem_tamanho_fixo(self):
+        for pct in (-5, 0, 0.1, 50, 99.9, 100, 140):
+            for marca in (None, 0, 0.5, 1):
+                self.assertEqual(s.largura(s.barra(pct, 20, s.VERDE, marca)), 20)
+
+    def test_controle_removido(self):
+        dados = exemplo()
+        dados["session_name"] = "a\033[2Jb\nc"
+        texto = s.painel(dados, historico_exemplo(), {}, 150, AGORA)
+        self.assertNotIn("\033[2J", texto)
+
+    def test_cache_frio(self):
+        dados = exemplo()
+        dados["prompt_cache"].update(expires_at=AGORA - 1, recache_tokens_if_cold=460000)
+        self.assertIn("frio: regrava 460k",
+                      sem_cor(s.painel(dados, historico_exemplo(), {}, 150, AGORA)))
+
+
+class Processo(unittest.TestCase):
+    def rodar(self, entrada):
+        with tempfile.TemporaryDirectory() as pasta:
+            ambiente = {**os.environ, "VAULA_STATUSLINE_ESTADO": pasta, "TEMP": pasta, "TMP": pasta,
+                        "TMPDIR": pasta, "COLUMNS": "140"}
+            r = subprocess.run([sys.executable, os.path.join(AQUI, "statusline.py")],
+                               input=entrada, capture_output=True, env=ambiente, timeout=20)
+            limites = s.ler_json(os.path.join(pasta, "claude-rate-limits.json"))
+        self.assertEqual((r.returncode, r.stderr), (0, b""))
+        return sem_cor(r.stdout.decode("utf-8")), limites
+
+    def test_completo(self):
+        texto, limites = self.rodar(json.dumps(exemplo(time.time())).encode())
+        self.assertNotIn("erro", texto)
+        self.assertIn("US$ 71,60", texto)
+        self.assertEqual(limites["five_hour"]["used_percentage"], 42)
+        self.assertEqual(set(limites), {"five_hour", "seven_day", "written_at"})
+
+    def test_inicio_de_sessao_com_nulos(self):
+        texto, limites = self.rodar(json.dumps({
+            "session_id": "x", "model": {"display_name": "Opus 5.6"}, "cwd": AQUI,
+            "context_window": {"used_percentage": None, "current_usage": None},
+            "cost": {"total_cost_usd": 0}}).encode())
+        self.assertNotIn("erro", texto)
+        self.assertNotIn("LIMITE", texto)
+        self.assertEqual(limites, {})
+
+    def test_entrada_invalida_aparece(self):
+        for entrada in (b"", b"{", b"[]"):
+            self.assertIn("erro na statusline", self.rodar(entrada)[0])
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["demo"]:
+        sys.stdout.reconfigure(encoding="utf-8")
+        colunas = int(sys.argv[2]) if len(sys.argv) > 2 else 130
+        print(s.painel(exemplo(), historico_exemplo(), {"branch": "main", "alterados": 3}, colunas, AGORA))
+    else:
+        unittest.main()

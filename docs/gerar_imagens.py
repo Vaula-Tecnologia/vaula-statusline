@@ -22,8 +22,8 @@ statusline.time.localtime = lambda t: statusline.time.gmtime(t - 3 * 3600)
 
 FONTE, LINHA, MARGEM = 16, 22, 24
 PAGINA = """<!doctype html><meta charset="utf-8"><style>
-body {{ margin: 0; background: #070B14; }}
-pre {{ margin: 0; padding: {margem}px; font: {fonte}px/{linha}px "Cascadia Mono", monospace; color: #E9EEF6; }}
+body {{ margin: 0; background: {fundo}; }}
+pre {{ margin: 0; padding: {margem}px; font: {fonte}px/{linha}px "Cascadia Mono", monospace; }}
 span {{ display: inline-block; height: {linha}px; vertical-align: top; }}
 </style><pre>{corpo}</pre>"""
 
@@ -41,18 +41,21 @@ def para_html(texto):
 
 
 def main(navegador):
-    for idioma in ("pt", "en"):
-        statusline.usar_idioma(["--lang", idioma])
-        texto = test_statusline.demonstracao(idioma)
+    for idioma, nome, fundo, opcoes in [
+            (idioma, *imagem) for idioma in ("pt", "en") for imagem in (
+                ("", "#070B14", ["--theme", "dark"]),
+                ("-light", "#FFFFFF", ["--theme", "light"]),
+                ("-compact", "#070B14", ["--theme", "dark", "--compact"]))]:
+        texto = test_statusline.demonstracao(idioma, statusline.configurar(["--lang", idioma, *opcoes]))
         linhas = texto.split("\n")
         # Cascadia Mono: cada caractere ocupa 0,586 da altura da fonte.
         largura = int(max(map(statusline.largura, linhas)) * FONTE * 0.586) + 2 * MARGEM + 8
         altura = len(linhas) * LINHA + 2 * MARGEM
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as pasta:
             pagina = Path(pasta, "pagina.html")
-            pagina.write_text(PAGINA.format(margem=MARGEM, fonte=FONTE, linha=LINHA, corpo=para_html(texto)),
+            pagina.write_text(PAGINA.format(fundo=fundo, margem=MARGEM, fonte=FONTE, linha=LINHA, corpo=para_html(texto)),
                               encoding="utf-8")
-            destino = DOCS / f"statusline-{idioma}.png"
+            destino = DOCS / f"statusline-{idioma}{nome}.png"
             subprocess.run([navegador, "--headless=new", "--disable-gpu", "--hide-scrollbars",
                             f"--user-data-dir={os.path.join(pasta, 'perfil')}",
                             "--force-device-scale-factor=2", f"--window-size={largura},{altura}",

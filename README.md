@@ -35,11 +35,26 @@ python3 install.py
 
 No Windows, use `python` no lugar de `python3`. Para remover, `python3 install.py --remove`.
 
-## Idioma e fuso
+## Opções
 
-O painel sai em português se o sistema estiver em português e em inglês nos demais casos. Para escolher, instale com `/vaula-statusline:install --lang en` (ou `--lang pt`).
+Passe as opções ao instalar, por exemplo `/vaula-statusline:install --compact`. Para mudar depois, rode o comando de novo com todas as opções que quiser. Sem opções, ele mantém as atuais; `--defaults` volta ao padrão.
 
-Os horários seguem o fuso do computador, inclusive o horário de verão.
+| Opção | O que faz |
+|---|---|
+| `--compact` | duas linhas, com o essencial |
+| `--lines 5h,7d,cost` | só as linhas escolhidas, nessa ordem: `model`, `context`, `5h`, `7d`, `cost`, `cache`, `folder` |
+| `--theme light` ou `dark` | cores para fundo claro ou escuro |
+| `--lang pt` ou `en` | idioma |
+
+**Modo compacto.** `→89%` é a previsão para o fim da janela. Se faltar espaço, somem as barras e depois o modelo; os limites ficam.
+
+![Modo compacto, em duas linhas](docs/statusline-pt-compact.png)
+
+**Tema claro.** Sem `--theme`, o painel usa cores claras se o tema do Claude Code no seu `settings.json` for claro. Se ele for `auto` ou personalizado e o fundo do terminal for claro, use `--theme light`.
+
+![Tema claro](docs/statusline-pt-light.png)
+
+**Idioma e fuso.** Sem `--lang`, o painel sai em português se o sistema estiver em português e em inglês nos demais casos. Os horários seguem o fuso do computador, inclusive o horário de verão.
 
 ## Como ler
 
@@ -68,10 +83,10 @@ O script não acessa a rede e não lê suas conversas. Ele usa o JSON que o Clau
 
 ```
 python -m unittest -v
-python test_statusline.py demo 130 en
+python test_statusline.py demo 130 --compact --lang en
 ```
 
-`docs/gerar_imagens.py` refaz as imagens deste README. O segundo comando acima desenha o painel com dados fictícios na largura e no idioma informados. Os campos de entrada estão na [documentação da statusline](https://code.claude.com/docs/en/statusline).
+`docs/gerar_imagens.py` refaz as imagens deste README. O segundo comando acima desenha o painel com dados fictícios na largura e com as opções informadas. Os campos de entrada estão na [documentação da statusline](https://code.claude.com/docs/en/statusline).
 
 ## Licença
 

@@ -1,7 +1,7 @@
 {
   "name": "vaula-statusline",
   "displayName": "Vaula Statusline",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Status line with context, rate-limit forecast, cost and cache charts, in English and Portuguese. Statusline com contexto, previsão dos limites, custo e cache em gráficos.",
   "author": {
     "name": "Vaula Tecnologia",

@@ -1,7 +1,10 @@
 """Installs the Vaula status line in Claude Code.
 
-python install.py [--lang pt|en]    install, or update an existing install
-python install.py --remove          uninstall and bring back the previous status line
+python install.py [options]     install, or update an existing install
+python install.py --remove      uninstall and bring back the previous status line
+
+Options: --compact | --lines model,context,5h,7d,cost,cache,folder, --lang pt|en, --theme dark|light.
+Without options, an update keeps the current ones. --defaults clears them.
 
 Copies statusline.py into the Claude Code config folder, because the folder of a plugin
 changes with every version, and points `statusLine` in settings.json to that copy.
@@ -77,18 +80,24 @@ def is_ours(status_line):
     return isinstance(status_line, dict) and slashes(SCRIPT) in slashes(str(status_line.get("command")))
 
 
+def current_options(status_line):
+    """Options of an existing install, so an update does not lose them."""
+    return str(status_line["command"]).rsplit('statusline.py"', 1)[-1].split() if is_ours(status_line) else []
+
+
 def check(script, options):
     """Runs the script once with the same Python, so a broken install never reaches settings.json."""
     result = subprocess.run([sys.executable, script, *options], input=b'{"session_id": "install"}',
                             capture_output=True, timeout=30)
     output = result.stdout.decode("utf-8", "replace")
-    if result.returncode or "\n" not in output.strip():
+    if result.returncode or "erro na statusline" in output or "statusline error" in output:
         sys.exit(f"The status line did not run. Nothing was changed.\n{output}{result.stderr.decode(errors='replace')}")
 
 
-def install(lang):
+def install(options, defaults):
     settings = read_settings()
-    options = ["--lang", lang] if lang else []
+    if not options and not defaults:
+        options = current_options(settings.get("statusLine"))
     check(os.path.join(HERE, "statusline.py"), options)
     os.makedirs(FOLDER, exist_ok=True)
     shutil.copyfile(os.path.join(HERE, "statusline.py"), SCRIPT)
@@ -137,8 +146,16 @@ if __name__ == "__main__":
     if sys.version_info < (3, 9):
         sys.exit("Python 3.9 or newer is required.")
     parser = argparse.ArgumentParser(description="Vaula status line for Claude Code")
-    group = parser.add_mutually_exclusive_group()
-    group.add_argument("--lang", choices=("pt", "en"), help="default: the system language")
-    group.add_argument("--remove", action="store_true")
+    parser.add_argument("--remove", action="store_true", help="uninstall")
+    parser.add_argument("--defaults", action="store_true", help="clear the options of an existing install")
+    layout = parser.add_mutually_exclusive_group()
+    layout.add_argument("--compact", action="store_true", help="two lines")
+    layout.add_argument("--lines", metavar="A,B", help="choose from model,context,5h,7d,cost,cache,folder")
+    parser.add_argument("--lang", choices=("pt", "en"), help="default: the system language")
+    parser.add_argument("--theme", choices=("dark", "light"), help="default: follows the Claude Code theme")
     arguments = parser.parse_args()
-    remove() if arguments.remove else install(arguments.lang)
+    chosen = ["--compact"] if arguments.compact else []
+    for name in ("lines", "lang", "theme"):
+        if getattr(arguments, name):
+            chosen += [f"--{name}", getattr(arguments, name).replace(" ", "")]
+    remove() if arguments.remove else install(chosen, arguments.defaults)

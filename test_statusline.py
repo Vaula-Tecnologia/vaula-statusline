@@ -1,4 +1,4 @@
-"""Testes: python -m unittest -v   |   Amostra visual: python test_statusline.py demo [colunas] [pt|en]"""
+"""Testes: python -m unittest -v   |   Amostra visual: python test_statusline.py demo [colunas] [opções da statusline]"""
 
 import contextlib
 import json
@@ -41,7 +41,7 @@ def historico_exemplo(agora=AGORA):
     return {"custo": custos, "contexto": [400000 + i * 3000 + (i * i * 7919) % 2500 for i in range(21)]}
 
 
-def demonstracao(idioma):
+def demonstracao(idioma, mostrar=s.LINHAS):
     """Dados fictícios da imagem do README."""
     dados = exemplo()
     dados["session_name"] = {"pt": "Minha sessão", "en": "My session"}[idioma]
@@ -49,7 +49,7 @@ def demonstracao(idioma):
     dados["rate_limits"]["five_hour"]["amostras"] = [[AGORA - 4000, 24], [AGORA - 60, 42]]
     dados["rate_limits"]["seven_day"].update(
         used_percentage=48, amostras=[[AGORA - 90000, 37], [AGORA - 60, 48]])
-    return s.painel(dados, historico_exemplo(), {"branch": "main", "alterados": 3}, 130, AGORA)
+    return s.painel(dados, historico_exemplo(), {"branch": "main", "alterados": 3}, 130, AGORA, mostrar)
 
 
 def sem_cor(texto):
@@ -58,7 +58,7 @@ def sem_cor(texto):
 
 class Base(unittest.TestCase):
     def setUp(self):
-        s.usar_idioma(["--lang", "pt"])
+        s.configurar(["--lang", "pt", "--theme", "dark"])
 
 
 class Calculos(Base):
@@ -152,7 +152,7 @@ class Calculos(Base):
         with mock.patch.object(s.time, "localtime", lambda t: time.gmtime(t - 3 * 3600)):
             self.assertEqual(s.horario(meia_noite_utc, meia_noite_utc), "21h00")
             self.assertEqual(s.horario(meia_noite_utc + 86400, meia_noite_utc), "qui 21h00")
-            s.usar_idioma(["--lang", "en"])
+            s.configurar(["--lang", "en"])
             self.assertEqual(s.horario(meia_noite_utc + 86400, meia_noite_utc), "Thu 21:00")
 
     @unittest.skipUnless(hasattr(time, "tzset"), "o Windows não troca de fuso por processo")
@@ -182,7 +182,7 @@ class Idioma(Base):
             self.assertEqual(pt[nome].count("{}"), en[nome].count("{}"), nome)
 
     def test_ingles_sem_sobra_de_portugues(self):
-        s.usar_idioma(["--lang", "en"])
+        s.configurar(["--lang", "en"])
         texto = sem_cor(s.painel(exemplo(), historico_exemplo(), {"branch": "main"}, 200, AGORA))
         for trecho in ("CONTEXT ", "5H LIMIT", "at this pace: 88%", "$71.60 est.", "$20.30/h",
                        "session 3h24", "98.7% hit rate", "2 misses", "FOLDER"):
@@ -200,12 +200,66 @@ class Idioma(Base):
 class Painel(Base):
     def test_cabe_em_qualquer_largura(self):
         for idioma in s.TEXTOS:
-            s.usar_idioma(["--lang", idioma])
-            for colunas in range(40, 201):
-                texto = s.painel(exemplo(), historico_exemplo(),
-                                 {"branch": "main", "alterados": 3}, colunas, AGORA)
-                for linha in texto.split("\n"):
-                    self.assertLessEqual(s.largura(linha), colunas - 4, (colunas, sem_cor(linha)))
+            for mostrar in (s.LINHAS, "compacto"):
+                s.configurar(["--lang", idioma])
+                for colunas in range(40, 201):
+                    texto = s.painel(exemplo(), historico_exemplo(),
+                                     {"branch": "main", "alterados": 3}, colunas, AGORA, mostrar)
+                    for linha in texto.split("\n"):
+                        self.assertLessEqual(s.largura(linha), colunas - 4, (colunas, sem_cor(linha)))
+
+    def test_compacto(self):
+        def linhas(dados, colunas):
+            return sem_cor(s.painel(dados, historico_exemplo(), {"branch": "main"}, colunas, AGORA,
+                                    "compacto")).split("\n")
+        dados = exemplo()
+        dados["rate_limits"]["seven_day"]["used_percentage"] = 40
+        for colunas in range(50, 131):    # contexto e limites nunca somem
+            cima, baixo = linhas(dados, colunas)
+            self.assertRegex(linhas(exemplo(), max(60, colunas))[0], r"7d .*71% esgota sex 1\dh")
+            self.assertRegex(cima, r"ctx .*46%.*5h .*42% →88%.*7d .*40% →70%")
+            self.assertTrue(baixo.startswith("US$ 71,60 US$ 20,30/h  cache 98%  ⎇ main"), baixo)
+        self.assertTrue(baixo.endswith("  " + os.path.basename(AQUI)), baixo)
+        dados["prompt_cache"]["expires_at"] = AGORA - 1
+        self.assertIn("cache frio", linhas(dados, 130)[1])
+        minimo = {"session_id": "x", "cwd": "D:\\"}
+        self.assertEqual(len(linhas(minimo, 130)), 2)
+
+    def test_escolha_de_linhas(self):
+        mostrar = s.configurar(["--lines", "7d,context", "--lang", "en"])
+        texto = sem_cor(s.painel(exemplo(), historico_exemplo(), {}, 130, AGORA, mostrar)).split("\n")
+        self.assertEqual([linha[2:10] for linha in texto], ["7D LIMIT", "CONTEXT "])
+
+    def test_opcoes_invalidas(self):
+        for opcoes in (["--lines", "nada"], ["--lines", ""], ["--lines"], ["--theme", "azul"], ["--lang"],
+                       ["--compact", "--lines", "cost"], ["--outra"]):
+            with self.assertRaises(ValueError, msg=opcoes):
+                s.configurar(opcoes)
+
+    def test_tema_segue_o_claude_code(self):
+        with tempfile.TemporaryDirectory() as pasta, mock.patch.dict(os.environ, CLAUDE_CONFIG_DIR=pasta):
+            for tema, esperado in (("light-daltonized", "light"), ("dark", "dark"), ("auto", "dark"), (None, "dark")):
+                s.gravar_json(os.path.join(pasta, "settings.json"), {"theme": tema})
+                s.configurar([])
+                self.assertEqual(s.TINTA, s.TEMAS[esperado]["TINTA"], tema)
+            s.configurar(["--theme", "light"])
+            self.assertEqual(s.TINTA, s.TEMAS["light"]["TINTA"])
+
+    def test_contraste_dos_temas(self):
+        def luz(rgb):
+            r, g, b = (c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in (v / 255 for v in rgb))
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+        def contraste(a, b):
+            claro, escuro = sorted((luz(a), luz(b)), reverse=True)
+            return (claro + 0.05) / (escuro + 0.05)
+        for tema, fundos in (("dark", [(12, 12, 12), (30, 30, 30)]), ("light", [(255, 255, 255), (245, 246, 248)])):
+            cores = s.TEMAS[tema]
+            for nome in ("TINTA", "SUAVE", "ACENTO", "VERDE", "AMARELO", "VERMELHO"):
+                for fundo in fundos:
+                    self.assertGreaterEqual(contraste(cores[nome], fundo), 4.5, (tema, nome, fundo))
+            for nome in ("VERDE", "AMARELO", "VERMELHO"):    # barra e traço sobre ela
+                self.assertGreaterEqual(contraste(cores[nome], cores["TRILHO"]), 3, (tema, nome))
 
     def test_barras_tem_tamanho_fixo(self):
         for pct in (-5, 0, 0.1, 50, 99.9, 100, 140):
@@ -270,7 +324,7 @@ class Processo(unittest.TestCase):
     def test_opcao_de_idioma(self):
         entrada = json.dumps(exemplo(time.time())).encode()
         self.assertIn("5H LIMIT", self.rodar(entrada, "--lang", "en")[0])
-        self.assertIn("use --lang pt | --lang en", self.rodar(entrada, "--lang", "xx")[0])
+        self.assertIn("--lang pt|en", self.rodar(entrada, "--lang", "xx")[0])
 
     def test_entrada_invalida_aparece(self):
         for entrada in (b"", b"{", b"[]"):
@@ -281,7 +335,7 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["demo"]:
         sys.stdout.reconfigure(encoding="utf-8")
         colunas = int(sys.argv[2]) if len(sys.argv) > 2 else 130
-        s.usar_idioma(["--lang", sys.argv[3]] if len(sys.argv) > 3 else [])
-        print(s.painel(exemplo(), historico_exemplo(), {"branch": "main", "alterados": 3}, colunas, AGORA))
+        mostrar = s.configurar(sys.argv[3:])
+        print(s.painel(exemplo(), historico_exemplo(), {"branch": "main", "alterados": 3}, colunas, AGORA, mostrar))
     else:
         unittest.main()

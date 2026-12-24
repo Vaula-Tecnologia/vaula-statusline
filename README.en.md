@@ -35,11 +35,26 @@ python3 install.py
 
 On Windows, use `python` instead of `python3`. To remove it, run `python3 install.py --remove`.
 
-## Language and time zone
+## Options
 
-The panel is in Portuguese if your system is, and in English otherwise. To choose, install with `/vaula-statusline:install --lang en` (or `--lang pt`).
+Pass options when you install, for example `/vaula-statusline:install --compact`. To change them later, run the command again with every option you want. Without options it keeps the current ones; `--defaults` clears them.
 
-Times follow your computer's time zone, including daylight saving time.
+| Option | What it does |
+|---|---|
+| `--compact` | two lines with the essentials |
+| `--lines 5h,7d,cost` | only the lines you choose, in that order: `model`, `context`, `5h`, `7d`, `cost`, `cache`, `folder` |
+| `--theme light` or `dark` | colors for a light or dark background |
+| `--lang en` or `pt` | language |
+
+**Compact mode.** `→89%` is the forecast for the end of the window. When space runs out, the bars go first and then the model name; the limits stay.
+
+![Compact mode, in two lines](docs/statusline-en-compact.png)
+
+**Light theme.** Without `--theme`, the panel uses light colors if the Claude Code theme in your `settings.json` is a light one. If it is `auto` or a custom theme and your terminal background is light, use `--theme light`.
+
+![Light theme](docs/statusline-en-light.png)
+
+**Language and time zone.** Without `--lang`, the panel is in Portuguese if your system is, and in English otherwise. Times follow your computer's time zone, including daylight saving time.
 
 ## How to read it
 
@@ -68,10 +83,10 @@ The script makes no network requests and does not read your conversations. It us
 
 ```
 python -m unittest -v
-python test_statusline.py demo 130 en
+python test_statusline.py demo 130 --compact --lang en
 ```
 
-`docs/gerar_imagens.py` rebuilds the images in this README. The second command above draws the panel with made-up data at the given width and language. The input fields are described in the [status line docs](https://code.claude.com/docs/en/statusline).
+`docs/gerar_imagens.py` rebuilds the images in this README. The second command above draws the panel with made-up data at the given width and with the given options. The input fields are described in the [status line docs](https://code.claude.com/docs/en/statusline).
 
 ## License
 

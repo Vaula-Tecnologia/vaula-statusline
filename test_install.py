@@ -51,6 +51,22 @@ class Instalador(unittest.TestCase):
         self.assertEqual(len(copias), 3)   # uma por gravação, mesmo no mesmo segundo
         self.assertFalse(os.path.exists(os.path.dirname(self.copia)))
 
+    def test_atualizar_mantem_as_opcoes(self):
+        fim = lambda: self.ler()["statusLine"]["command"].split('statusline.py"')[1]
+        self.instalar("--compact", "--theme", "light")
+        self.assertEqual(fim(), " --compact --theme light")
+        self.instalar()
+        self.assertEqual(fim(), " --compact --theme light")
+        self.instalar("--lines", "5h,cost")
+        self.assertEqual(fim(), " --lines 5h,cost")
+        self.instalar("--defaults")
+        self.assertEqual(fim(), "")
+
+    def test_opcao_invalida_nao_muda_nada(self):
+        self.gravar("{}")
+        self.assertNotEqual(self.rodar("--lines", "nada").returncode, 0)
+        self.assertEqual(self.ler(), {})
+
     def test_sem_settings(self):
         self.instalar()
         self.assertEqual(list(self.ler()), ["statusLine"])

@@ -2,7 +2,7 @@
 
 Painel da [Vaula Tecnologia](https://github.com/Vaula-Tecnologia) para a statusline do [Claude Code](https://code.claude.com): contexto, limites da assinatura, custo, cache e git, com gráficos no terminal.
 
-*English: a multi-line Claude Code status line with context, rate-limit pace, cost and cache charts. One Python file, no dependencies. The labels are in Brazilian Portuguese and times are shown in Brasília time (UTC−3).*
+**[Read this in English](README.en.md)**
 
 ```
 vaula●  Opus 5.6 max  Statusline da Vaula
@@ -48,6 +48,16 @@ Precisa de Python 3.9 ou mais novo e de um terminal com cores de 24 bits (Window
 
 O painel aparece na próxima atualização. Os gráficos começam vazios e se preenchem com o uso.
 
+## Idioma e fuso
+
+O painel sai em português se o sistema estiver em português e em inglês nos demais casos. Para escolher, acrescente `--lang pt` ou `--lang en` ao fim do comando:
+
+```json
+"command": "python3 \"/caminho/para/vaula-statusline/statusline.py\" --lang en"
+```
+
+Os horários seguem o fuso do computador, inclusive o horário de verão.
+
 ## Como ler
 
 | Linha | O que mostra |
@@ -71,10 +81,10 @@ O script não acessa a rede e não lê suas conversas. Ele usa o JSON que o Clau
 
 ```
 python -m unittest -v
-python test_statusline.py demo 130
+python test_statusline.py demo 130 en
 ```
 
-O segundo comando desenha o painel com dados fictícios na largura informada. Os campos de entrada estão na [documentação da statusline](https://code.claude.com/docs/en/statusline).
+O segundo comando desenha o painel com dados fictícios na largura e no idioma informados. Os campos de entrada estão na [documentação da statusline](https://code.claude.com/docs/en/statusline).
 
 ## Licença
 

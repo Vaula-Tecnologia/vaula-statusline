@@ -1,4 +1,4 @@
-"""Testes: python -m unittest -v   |   Amostra visual: python test_statusline.py demo [colunas]"""
+"""Testes: python -m unittest -v   |   Amostra visual: python test_statusline.py demo [colunas] [pt|en]"""
 
 import json
 import os
@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 import statusline as s
 
@@ -43,7 +44,12 @@ def sem_cor(texto):
     return s.ANSI.sub("", texto)
 
 
-class Calculos(unittest.TestCase):
+class Base(unittest.TestCase):
+    def setUp(self):
+        s.usar_idioma(["--lang", "pt"])
+
+
+class Calculos(Base):
     def test_projecao(self):
         passada, previsto, esgota = s.projecao(25, AGORA + 9000, 18000, AGORA)
         self.assertEqual((passada, previsto, esgota), (0.5, 50, None))
@@ -76,10 +82,26 @@ class Calculos(unittest.TestCase):
         self.assertEqual(s.ritmo_contexto([100, 900, 1700, 200, 210, 220, 230]), 10)
         self.assertIsNone(s.ritmo_contexto([100, 200]))
 
-    def test_horario_de_brasilia(self):
-        meia_noite_utc = 1798070400   # 2026-12-24T00:00Z
-        self.assertEqual(s.horario(meia_noite_utc, meia_noite_utc), "21h00")
-        self.assertEqual(s.horario(meia_noite_utc + 86400, meia_noite_utc), "qui 21h00")
+    def test_horario_nos_dois_idiomas(self):
+        meia_noite_utc = 1798070400   # 2026-12-24T00:00Z, 21h de quarta em Brasília
+        with mock.patch.object(s.time, "localtime", lambda t: time.gmtime(t - 3 * 3600)):
+            self.assertEqual(s.horario(meia_noite_utc, meia_noite_utc), "21h00")
+            self.assertEqual(s.horario(meia_noite_utc + 86400, meia_noite_utc), "qui 21h00")
+            s.usar_idioma(["--lang", "en"])
+            self.assertEqual(s.horario(meia_noite_utc + 86400, meia_noite_utc), "Thu 21:00")
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "o Windows não troca de fuso por processo")
+    def test_fuso_do_sistema_com_horario_de_verao(self):
+        inverno, verao = 1798070400, 1782864000   # 2026-12-24 e 2026-07-01, 00:00Z
+        try:
+            for fuso, esperado in (("BRT3", ("21h00", "21h00")),
+                                   ("EST5EDT,M3.2.0,M11.1.0", ("19h00", "20h00")),
+                                   ("IST-5:30", ("5h30", "5h30"))):
+                with mock.patch.dict(os.environ, TZ=fuso):
+                    time.tzset()
+                    self.assertEqual((s.horario(inverno, inverno), s.horario(verao, verao)), esperado)
+        finally:
+            time.tzset()
 
     def test_formatos(self):
         self.assertEqual([s.tokens(n) for n in (94, 2200, 99_960, 460_000, 999_600)],
@@ -87,13 +109,38 @@ class Calculos(unittest.TestCase):
         self.assertEqual([s.duracao(x) for x in (59, 3700, 90000)], ["0 min", "1h01", "1d 1h"])
 
 
-class Painel(unittest.TestCase):
+class Idioma(Base):
+    def test_mesmos_textos_e_lacunas(self):
+        pt, en = s.TEXTOS["pt"], s.TEXTOS["en"]
+        self.assertEqual(set(pt), set(en))
+        for nome in set(pt) - {"dias", "hora"}:
+            self.assertEqual(pt[nome].count("{}"), en[nome].count("{}"), nome)
+
+    def test_ingles_sem_sobra_de_portugues(self):
+        s.usar_idioma(["--lang", "en"])
+        texto = sem_cor(s.painel(exemplo(), historico_exemplo(), {"branch": "main"}, 200, AGORA))
+        for trecho in ("CONTEXT ", "5H LIMIT", "at this pace: 88%", "$71.60 est.", "$20.30/h",
+                       "session 3h24", "98.7% hit rate", "2 misses", "FOLDER"):
+            self.assertIn(trecho, texto)
+        self.assertNotRegex(texto, "LIMITE|zera|esgota|ritmo|resposta|sessão|linhas|acerto|leu|falha")
+
+    @unittest.skipIf(os.name == "nt", "no Windows vale o idioma da interface")
+    def test_idioma_pelo_ambiente(self):
+        for ambiente, esperado in (({"LANG": "pt_BR.UTF-8"}, "pt"), ({"LANG": "de_DE.UTF-8"}, "en"),
+                                   ({"LANG": "pt_BR.UTF-8", "LC_ALL": "en_US.UTF-8"}, "en"), ({}, "en")):
+            with mock.patch.dict(os.environ, ambiente, clear=True):
+                self.assertEqual(s.idioma_do_sistema(), esperado)
+
+
+class Painel(Base):
     def test_cabe_em_qualquer_largura(self):
-        for colunas in range(40, 201):
-            texto = s.painel(exemplo(), historico_exemplo(),
-                             {"branch": "main", "alterados": 3}, colunas, AGORA)
-            for linha in texto.split("\n"):
-                self.assertLessEqual(s.largura(linha), colunas - 4, (colunas, sem_cor(linha)))
+        for idioma in s.TEXTOS:
+            s.usar_idioma(["--lang", idioma])
+            for colunas in range(40, 201):
+                texto = s.painel(exemplo(), historico_exemplo(),
+                                 {"branch": "main", "alterados": 3}, colunas, AGORA)
+                for linha in texto.split("\n"):
+                    self.assertLessEqual(s.largura(linha), colunas - 4, (colunas, sem_cor(linha)))
 
     def test_barras_tem_tamanho_fixo(self):
         for pct in (-5, 0, 0.1, 50, 99.9, 100, 140):
@@ -114,11 +161,12 @@ class Painel(unittest.TestCase):
 
 
 class Processo(unittest.TestCase):
-    def rodar(self, entrada):
+    def rodar(self, entrada, *argumentos):
         with tempfile.TemporaryDirectory() as pasta:
             ambiente = {**os.environ, "VAULA_STATUSLINE_ESTADO": pasta, "TEMP": pasta, "TMP": pasta,
                         "TMPDIR": pasta, "COLUMNS": "140"}
-            r = subprocess.run([sys.executable, os.path.join(AQUI, "statusline.py")],
+            r = subprocess.run([sys.executable, os.path.join(AQUI, "statusline.py"),
+                                *(argumentos or ("--lang", "pt"))],
                                input=entrada, capture_output=True, env=ambiente, timeout=20)
             limites = s.ler_json(os.path.join(pasta, "claude-rate-limits.json"))
         self.assertEqual((r.returncode, r.stderr), (0, b""))
@@ -140,6 +188,11 @@ class Processo(unittest.TestCase):
         self.assertNotIn("LIMITE", texto)
         self.assertEqual(limites, {})
 
+    def test_opcao_de_idioma(self):
+        entrada = json.dumps(exemplo(time.time())).encode()
+        self.assertIn("5H LIMIT", self.rodar(entrada, "--lang", "en")[0])
+        self.assertIn("use --lang pt | --lang en", self.rodar(entrada, "--lang", "xx")[0])
+
     def test_entrada_invalida_aparece(self):
         for entrada in (b"", b"{", b"[]"):
             self.assertIn("erro na statusline", self.rodar(entrada)[0])
@@ -149,6 +202,7 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["demo"]:
         sys.stdout.reconfigure(encoding="utf-8")
         colunas = int(sys.argv[2]) if len(sys.argv) > 2 else 130
+        s.usar_idioma(["--lang", sys.argv[3]] if len(sys.argv) > 3 else [])
         print(s.painel(exemplo(), historico_exemplo(), {"branch": "main", "alterados": 3}, colunas, AGORA))
     else:
         unittest.main()

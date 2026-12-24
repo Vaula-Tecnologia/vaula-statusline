@@ -1,4 +1,4 @@
-"""Statusline da Vaula para o Claude Code.
+"""Statusline da Vaula para o Claude Code. Uso: statusline.py [--lang pt|en]
 
 Lê o JSON que o Claude Code manda no stdin e imprime o painel. Só usa a biblioteca padrão.
 Campos de entrada: https://code.claude.com/docs/en/statusline
@@ -32,6 +32,56 @@ VERDE, AMARELO, VERMELHO = (126, 200, 160), (236, 178, 84), (240, 110, 110)
 
 ANSI = re.compile(r"\033\[[0-9;]*m")
 
+TEXTOS = {
+    "pt": {
+        "decimal": ",", "hora": "{}h{:02d}", "moeda": "US$ ",
+        "dias": ("seg", "ter", "qua", "qui", "sex", "sáb", "dom"),
+        "contexto": "CONTEXTO", "limite_5h": "LIMITE 5H", "limite_7d": "LIMITE 7D",
+        "custo": "CUSTO", "cache": "CACHE", "pasta": "PASTA",
+        "rapido": "rápido", "por_resposta": "+{}/resposta", "cheio": "cheio em ~{} respostas",
+        "esgota": "esgota {}", "zera": "zera {} (em {})", "no_ritmo": "no ritmo atual: {}%",
+        "estimado": " est.", "sessao": "sessão {}, API {}", "linhas": " linhas",
+        "acerto": "{}% de acerto", "quente": "quente até {}", "frio": "frio", "regrava": "frio: regrava {}",
+        "leu_gravou": "leu {}, gravou {}", "falha": "{} falha", "falhas": "{} falhas",
+        "erro": "erro na statusline",
+    },
+    "en": {
+        "decimal": ".", "hora": "{:02d}:{:02d}", "moeda": "$",
+        "dias": ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"),
+        "contexto": "CONTEXT", "limite_5h": "5H LIMIT", "limite_7d": "7D LIMIT",
+        "custo": "COST", "cache": "CACHE", "pasta": "FOLDER",
+        "rapido": "fast", "por_resposta": "+{}/response", "cheio": "full in ~{} responses",
+        "esgota": "runs out {}", "zera": "resets {} (in {})", "no_ritmo": "at this pace: {}%",
+        "estimado": " est.", "sessao": "session {}, API {}", "linhas": " lines",
+        "acerto": "{}% hit rate", "quente": "warm until {}", "frio": "cold", "regrava": "cold: rewrites {}",
+        "leu_gravou": "read {}, wrote {}", "falha": "{} miss", "falhas": "{} misses",
+        "erro": "statusline error",
+    },
+}
+T = TEXTOS["en"]
+
+
+# ---------- idioma ----------
+
+def idioma_do_sistema():
+    """Português se o sistema estiver em português; inglês nos demais casos."""
+    if os.name == "nt":
+        import ctypes
+        # Os 10 bits baixos são o idioma principal; 0x16 é português.
+        return "pt" if ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF == 0x16 else "en"
+    local = os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG") or ""
+    return "pt" if local.lower().startswith("pt") else "en"
+
+
+def usar_idioma(argumentos):
+    """Aplica `--lang pt|en` ou, sem ele, o idioma do sistema."""
+    global T
+    T = TEXTOS[idioma_do_sistema()]
+    if argumentos:
+        if len(argumentos) != 2 or argumentos[0] != "--lang" or argumentos[1] not in TEXTOS:
+            raise ValueError("use --lang pt | --lang en")
+        T = TEXTOS[argumentos[1]]
+
 
 # ---------- texto ----------
 
@@ -61,7 +111,7 @@ def encurtar(texto, maximo):
 
 
 def decimal(valor, casas):
-    return f"{valor:.{casas}f}".replace(".", ",")
+    return f"{valor:.{casas}f}".replace(".", T["decimal"])
 
 
 def tokens(n):
@@ -86,11 +136,11 @@ def duracao(segundos):
 
 
 def horario(epoch, agora):
-    """Horário de Brasília (UTC-3, sem horário de verão desde 2019)."""
-    alvo, hoje = time.gmtime(epoch - 3 * HORA), time.gmtime(agora - 3 * HORA)
-    texto = f"{alvo.tm_hour}h{alvo.tm_min:02d}"
+    """Horário no fuso do computador, com o dia da semana se não for hoje."""
+    alvo, hoje = time.localtime(epoch), time.localtime(agora)
+    texto = T["hora"].format(alvo.tm_hour, alvo.tm_min)
     if (alvo.tm_year, alvo.tm_yday) != (hoje.tm_year, hoje.tm_yday):
-        texto = ("seg", "ter", "qua", "qui", "sex", "sáb", "dom")[alvo.tm_wday] + " " + texto
+        texto = T["dias"][alvo.tm_wday] + " " + texto
     return texto
 
 
@@ -290,12 +340,12 @@ def linha_limite(nome, dados, janela, tamanho, agora):
     tom = cor_nivel(pct)
     partes = [rotulo(nome) + barra(pct, tamanho, tom, passada) + " " + cor(tom, f"{pct:3.0f}%")]
     if esgota:
-        partes.append(cor(VERMELHO, f"esgota {horario(esgota, agora)}"))
+        partes.append(cor(VERMELHO, T["esgota"].format(horario(esgota, agora))))
     if zera:
-        partes.append(fraco(f"zera {horario(zera, agora)} (em {duracao(zera - agora)})"))
+        partes.append(fraco(T["zera"].format(horario(zera, agora), duracao(zera - agora))))
     if previsto is not None:
         tom_previsto = VERMELHO if previsto >= 100 else AMARELO if previsto >= 85 else GELO_600
-        partes.append(cor(tom_previsto, f"no ritmo atual: {previsto:.0f}%"))
+        partes.append(cor(tom_previsto, T["no_ritmo"].format(round(previsto))))
     return partes
 
 
@@ -310,7 +360,7 @@ def painel(dados, historico, info_git, colunas, agora):
     linhas.append([
         cor(GELO, "vaula", negrito=True) + cor(CHAMPANHE, "●"),
         cor(CHAMPANHE, modelo) + (fraco(f" {limpar(esforco)}") if esforco else ""),
-        cor(AMARELO, "rápido") if pega(dados, "fast_mode") else None,
+        cor(AMARELO, T["rapido"]) if pega(dados, "fast_mode") else None,
         fraco(limpar(sessao)[:48]) if sessao else None,
     ])
 
@@ -325,16 +375,16 @@ def painel(dados, historico, info_git, colunas, agora):
         restam = usados * (100 - pct) / pct / ritmo
     tom = cor_nivel(pct)
     linhas.append([
-        rotulo("CONTEXTO") + barra(pct, tamanho, tom) + " " + cor(tom, f"{pct:3.0f}%"),
+        rotulo(T["contexto"]) + barra(pct, tamanho, tom) + " " + cor(tom, f"{pct:3.0f}%"),
         cor(GELO, tokens(usados)),
         grafico(aumentos, CHAMPANHE) if aumentos else None,
-        fraco(f"+{tokens(ritmo)}/resposta") if ritmo else None,
-        fraco(f"cheio em ~{restam:.0f} respostas") if restam is not None else None,
+        fraco(T["por_resposta"].format(tokens(ritmo))) if ritmo else None,
+        fraco(T["cheio"].format(round(restam))) if restam is not None else None,
     ])
 
     limites = pega(dados, "rate_limits", padrao={})
-    linhas.append(linha_limite("LIMITE 5H", pega(limites, "five_hour"), 5 * HORA, tamanho, agora))
-    linhas.append(linha_limite("LIMITE 7D", pega(limites, "seven_day"), 7 * 86400, tamanho, agora))
+    linhas.append(linha_limite(T["limite_5h"], pega(limites, "five_hour"), 5 * HORA, tamanho, agora))
+    linhas.append(linha_limite(T["limite_7d"], pega(limites, "seven_day"), 7 * 86400, tamanho, agora))
 
     custo = pega(dados, "cost", "total_cost_usd", padrao=0)
     total = pega(dados, "cost", "total_duration_ms", padrao=0) / 1000
@@ -343,11 +393,11 @@ def painel(dados, historico, info_git, colunas, agora):
     mais = pega(dados, "cost", "total_lines_added", padrao=0)
     menos = pega(dados, "cost", "total_lines_removed", padrao=0)
     linhas.append([
-        rotulo("CUSTO") + cor(CHAMPANHE, f"US$ {decimal(custo, 2)}") + fraco(" est."),
+        rotulo(T["custo"]) + cor(CHAMPANHE, T["moeda"] + decimal(custo, 2)) + fraco(T["estimado"]),
         grafico(fatias, CHAMPANHE) + fraco(" 1h"),
-        cor(GELO, f"US$ {decimal(por_hora, 2)}/h") if por_hora is not None else None,
-        fraco(f"sessão {duracao(total)}, API {duracao(api)}"),
-        cor(VERDE, f"+{mais}") + " " + cor(VERMELHO, f"−{menos}") + fraco(" linhas") if mais or menos else None,
+        cor(GELO, T["moeda"] + decimal(por_hora, 2) + "/h") if por_hora is not None else None,
+        fraco(T["sessao"].format(duracao(total), duracao(api))),
+        cor(VERDE, f"+{mais}") + " " + cor(VERMELHO, f"−{menos}") + fraco(T["linhas"]) if mais or menos else None,
     ])
 
     cache = pega(dados, "prompt_cache")
@@ -361,25 +411,26 @@ def painel(dados, historico, info_git, colunas, agora):
         if acerto is not None:
             # hit_ratio é uma fração de 0 a 1
             partes.append(cor(VERDE if acerto >= 0.9 else AMARELO if acerto >= 0.7 else VERMELHO,
-                              f"{int(acerto * 1000) / 10:.1f}% de acerto".replace(".", ",")))
+                              T["acerto"].format(decimal(int(acerto * 1000) / 10, 1))))
         if expira and expira > agora:
-            partes.append(cor(GELO, f"quente até {horario(expira, agora)}"))
+            partes.append(cor(GELO, T["quente"].format(horario(expira, agora))))
         elif expira:
-            partes.append(cor(AMARELO, "frio" + (f": regrava {tokens(refazer)}" if refazer else "")))
+            partes.append(cor(AMARELO, T["regrava"].format(tokens(refazer)) if refazer else T["frio"]))
         if uso:
-            partes.append(fraco(f"leu {tokens(pega(uso, 'cache_read_input_tokens', padrao=0))}, "
-                                f"gravou {tokens(pega(uso, 'cache_creation_input_tokens', padrao=0))}"))
+            partes.append(fraco(T["leu_gravou"].format(
+                tokens(pega(uso, "cache_read_input_tokens", padrao=0)),
+                tokens(pega(uso, "cache_creation_input_tokens", padrao=0)))))
         if falhas:
-            partes.append(cor(AMARELO, f"{falhas} falha" + ("s" if falhas != 1 else "")))
+            partes.append(cor(AMARELO, T["falha" if falhas == 1 else "falhas"].format(falhas)))
         if partes:
-            partes[0] = rotulo("CACHE") + partes[0]
+            partes[0] = rotulo(T["cache"]) + partes[0]
             linhas.append(partes)
 
     pasta = limpar(pega(dados, "workspace", "current_dir") or pega(dados, "cwd", padrao="?"))
     casa = os.path.expanduser("~")
     if pasta == casa or pasta.startswith(casa + os.sep):
         pasta = "~" + pasta[len(casa):]
-    partes = [rotulo("PASTA") + cor(GELO, encurtar(pasta, min(60, limite - 12)))]
+    partes = [rotulo(T["pasta"]) + cor(GELO, encurtar(pasta, min(60, limite - 12)))]
     if info_git.get("branch"):
         texto = cor(VERDE, "⎇ " + limpar(info_git["branch"])[:40])
         if info_git.get("alterados"):
@@ -408,6 +459,7 @@ def publicar_limites(dados, agora):
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     try:
+        usar_idioma(sys.argv[1:])
         agora = time.time()
         dados = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
         estado = pasta_estado()
@@ -430,7 +482,7 @@ def main():
         print(painel(dados, historico, info_git, colunas, agora))
     except Exception as erro:  # a barra nunca pode sumir sem dizer por quê
         print(cor(GELO, "vaula", negrito=True) + cor(CHAMPANHE, "●") + "  "
-              + cor(VERMELHO, f"erro na statusline: {type(erro).__name__}: {limpar(erro)[:80]}"))
+              + cor(VERMELHO, f"{T['erro']}: {type(erro).__name__}: {limpar(erro)[:80]}"))
 
 
 if __name__ == "__main__":

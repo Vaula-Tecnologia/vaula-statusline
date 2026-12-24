@@ -1,5 +1,6 @@
 """Testes: python -m unittest -v   |   Amostra visual: python test_statusline.py demo [colunas] [pt|en]"""
 
+import contextlib
 import json
 import os
 import subprocess
@@ -40,6 +41,17 @@ def historico_exemplo(agora=AGORA):
     return {"custo": custos, "contexto": [400000 + i * 3000 + (i * i * 7919) % 2500 for i in range(21)]}
 
 
+def demonstracao(idioma):
+    """Dados fictícios da imagem do README."""
+    dados = exemplo()
+    dados["session_name"] = {"pt": "Minha sessão", "en": "My session"}[idioma]
+    dados["workspace"]["current_dir"] = "~/dev/vaula-statusline"
+    dados["rate_limits"]["five_hour"]["amostras"] = [[AGORA - 4000, 24], [AGORA - 60, 42]]
+    dados["rate_limits"]["seven_day"].update(
+        used_percentage=48, amostras=[[AGORA - 90000, 37], [AGORA - 60, 48]])
+    return s.painel(dados, historico_exemplo(), {"branch": "main", "alterados": 3}, 130, AGORA)
+
+
 def sem_cor(texto):
     return s.ANSI.sub("", texto)
 
@@ -56,6 +68,59 @@ class Calculos(Base):
         _, previsto, esgota = s.projecao(80, AGORA + 9000, 18000, AGORA)
         self.assertEqual(previsto, 160)
         self.assertAlmostEqual(esgota, AGORA + 2250)   # 80% em 9000 s; faltam 20%
+
+    def test_previsao_usa_o_ritmo_recente(self):
+        zera = AGORA + 9000    # metade da janela de 5 h
+        # Manhã calma (10%), depois 20 pontos na última hora: faltam 2,5 h, 30 + 50.
+        amostras = [[AGORA - 4000, 10], [AGORA - 1800, 20], [AGORA - 60, 30]]
+        _, previsto, esgota = s.projecao(30, zera, 18000, AGORA, amostras, 3600)
+        self.assertAlmostEqual(previsto, 80)
+        self.assertIsNone(esgota)
+        # Parou de usar há mais de uma hora: fica onde está.
+        self.assertAlmostEqual(s.projecao(30, zera, 18000, AGORA, [[AGORA - 4000, 30]], 3600)[1], 30)
+        # Acelerou: 60 pontos na última hora, faltam 30.
+        amostras = [[AGORA - 4000, 10], [AGORA - 60, 70]]
+        self.assertAlmostEqual(s.projecao(70, zera, 18000, AGORA, amostras, 3600)[2], AGORA + 1800)
+
+    def test_previsao_com_pouca_observacao_puxa_para_a_media(self):
+        zera = AGORA + 9000
+        previsto = lambda amostras: s.projecao(30, zera, 18000, AGORA, amostras, 3600)[1]
+        self.assertAlmostEqual(previsto([[AGORA, 30]]), 60)            # nada observado: só a média
+        self.assertAlmostEqual(previsto([[AGORA - 1800, 30]]), 45)     # meia hora parada: meio a meio
+        self.assertLess(previsto([[AGORA - 20, 29], [AGORA, 30]]), 63)  # um ponto não vira alarme
+
+    def limites(self, guardados, pct, anterior, zera=AGORA + 9000, agora=AGORA):
+        lidos = {"five_hour": {"used_percentage": pct, "resets_at": zera}}
+        anteriores = {"five_hour": anterior} if anterior else {}
+        novo = s.atualizar_limites(json.loads(json.dumps(guardados)), lidos, anteriores, agora)["five_hour"]
+        return novo["zera"] - AGORA, [p for _, p in novo["amostras"]]
+
+    def test_limites_entre_sessoes(self):
+        zera = AGORA + 9000
+        g = {"five_hour": {"zera": zera, "amostras": [[AGORA - 600, 10], [AGORA - 60, 12]]}}
+        self.assertEqual(self.limites(g, 15, [12, zera]), (9000, [10, 12, 15]))
+        self.assertEqual(self.limites(g, 5, [5, zera]), (9000, [10, 12]))       # sessão parada
+        self.assertEqual(self.limites(g, 5, None), (9000, [10, 12]))            # primeira leitura
+        self.assertEqual(self.limites(g, 11, [9, zera]), (9000, [10, 12]))      # corrida entre sessões
+        self.assertEqual(self.limites(g, 2, [12, zera]), (9000, [2]))           # queda real
+        self.assertEqual(self.limites(g, 20, [20, zera]), (9000, [10, 12]))     # velha, antes da queda
+
+    def test_limites_troca_de_janela(self):
+        g = {"five_hour": {"zera": AGORA + 9000, "amostras": [[AGORA - 60, 80]]}}
+        self.assertEqual(self.limites(g, 1, None, AGORA + 17000), (17000, [1]))
+        self.assertEqual(self.limites(g, 9, [9, AGORA + 500], AGORA + 500), (9000, [80]))
+        self.assertEqual(self.limites(g, 81, [80, AGORA + 9000], AGORA + 9030), (9000, [80, 81]))
+        vencida = {"five_hour": {"zera": AGORA - 1, "amostras": [[AGORA - 60, 80]]}}
+        self.assertEqual(self.limites(vencida, 3, None), (9000, [3]))
+        self.assertEqual(s.atualizar_limites(vencida, {}, {}, AGORA), {})
+
+    def test_limites_guardam_so_o_trecho_recente(self):
+        g = {}
+        for i in range(400):
+            g = s.atualizar_limites(
+                g, {"five_hour": {"used_percentage": i / 4, "resets_at": AGORA + 17000}},
+                {"five_hour": [-1, 0]}, AGORA + i * 40)
+        self.assertLessEqual(len(g["five_hour"]["amostras"]), 92)
 
     def test_projecao_cedo_demais_ou_vencida(self):
         self.assertIsNone(s.projecao(3, AGORA + 17900, 18000, AGORA)[1])
@@ -161,8 +226,8 @@ class Painel(Base):
 
 
 class Processo(unittest.TestCase):
-    def rodar(self, entrada, *argumentos):
-        with tempfile.TemporaryDirectory() as pasta:
+    def rodar(self, entrada, *argumentos, pasta=None):
+        with contextlib.nullcontext(pasta) if pasta else tempfile.TemporaryDirectory() as pasta:
             ambiente = {**os.environ, "VAULA_STATUSLINE_ESTADO": pasta, "TEMP": pasta, "TMP": pasta,
                         "TMPDIR": pasta, "COLUMNS": "140"}
             r = subprocess.run([sys.executable, os.path.join(AQUI, "statusline.py"),
@@ -178,6 +243,20 @@ class Processo(unittest.TestCase):
         self.assertIn("US$ 71,60", texto)
         self.assertEqual(limites["five_hour"]["used_percentage"], 42)
         self.assertEqual(set(limites), {"five_hour", "seven_day", "written_at"})
+
+    def test_sessao_parada_mostra_o_limite_atual(self):
+        agora = time.time()
+        with tempfile.TemporaryDirectory() as pasta:
+            def sessao(nome, pct):
+                dados = exemplo(agora)
+                dados["session_id"] = nome
+                dados["rate_limits"]["five_hour"]["used_percentage"] = pct
+                return self.rodar(json.dumps(dados).encode(), pasta=pasta)
+            sessao("a", 10)
+            sessao("b", 25)
+            texto, limites = sessao("a", 10)
+        self.assertRegex(texto, r"LIMITE 5H.* 25%")
+        self.assertEqual(limites["five_hour"]["used_percentage"], 25)
 
     def test_inicio_de_sessao_com_nulos(self):
         texto, limites = self.rodar(json.dumps({

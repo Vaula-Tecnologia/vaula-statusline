@@ -1,0 +1,17 @@
+{
+  "name": "vaula-statusline",
+  "owner": {
+    "name": "Vaula Tecnologia",
+    "url": "https://github.com/Vaula-Tecnologia"
+  },
+  "metadata": {
+    "description": "Vaula's status line for Claude Code. A statusline da Vaula para o Claude Code."
+  },
+  "plugins": [
+    {
+      "name": "vaula-statusline",
+      "source": "./",
+      "description": "Status line with context, rate-limit forecast, cost and cache charts, in English and Portuguese."
+    }
+  ]
+}

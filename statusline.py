@@ -22,6 +22,9 @@ RESPOSTAS_CTX = 20       # respostas no gráfico de contexto
 INTERVALO_AMOSTRA = 20   # segundos entre amostras quando o custo não mudou
 MINIMO_RITMO = 300       # menos que 5 min de observação não dá um US$/h confiável
 GIT_VALIDADE = 15
+# Limite: (duração da janela, trecho recente que dita a previsão). 24 h na semanal
+# cobrem um ciclo inteiro de dia e noite.
+JANELAS = {"five_hour": (5 * HORA, HORA), "seven_day": (7 * 86400, 86400)}
 ESTADO_VALIDADE = 30 * 86400
 
 # Paleta da identidade Fio da Vaula e três cores de estado.
@@ -222,7 +225,7 @@ def limpar_antigos(pasta, agora):
     """Apaga só os arquivos que este script cria, sem uso há 30 dias."""
     try:
         for item in os.scandir(pasta):
-            if re.fullmatch(r"(sessao|git)-[0-9a-f]{20}\.json(\.\d+\.tmp)?", item.name) \
+            if re.fullmatch(r"(sessao|git|limites)-[0-9a-f]{20}\.json(\.\d+\.tmp)?", item.name) \
                     and agora - item.stat().st_mtime > ESTADO_VALIDADE:
                 os.remove(item.path)
     except OSError:
@@ -243,6 +246,50 @@ def atualizar_historico(historico, custo, contexto, agora):
     if contexto and (not contextos or contextos[-1] != contexto):
         contextos.append(contexto)
     return {"custo": amostras, "contexto": contextos[-(RESPOSTAS_CTX + 1):]}
+
+
+def atualizar_limites(guardados, lidos, anteriores, agora):
+    """Junta as leituras de todas as sessões: {janela: {"zera", "amostras": [[hora, %]]}}.
+
+    Uma sessão parada repete a última leitura que recebeu, já velha. Por isso só uma leitura
+    diferente da anterior da mesma sessão pode baixar o uso ou trocar de janela.
+    """
+    novos = {}
+    for nome, (_, recente) in JANELAS.items():
+        atual = guardados.get(nome)
+        if atual and atual["zera"] <= agora:
+            atual = None
+        pct, zera = pega(lidos, nome, "used_percentage"), pega(lidos, nome, "resets_at")
+        if pct is not None and zera and zera > agora:
+            anterior = anteriores.get(nome)
+            nova = anterior is not None and anterior != [pct, zera]
+            if atual and abs(zera - atual["zera"]) <= 60:
+                ultimo = atual["amostras"][-1][1]
+                if nova and pct <= ultimo - 3:     # queda real: limite ampliado ou zerado
+                    atual = None
+                elif pct > ultimo and (nova or anterior is None):
+                    atual["amostras"].append([agora, pct])
+            elif atual and (nova or zera > atual["zera"]):
+                atual = None
+            atual = atual or {"zera": zera, "amostras": [[agora, pct]]}
+        if atual:
+            while len(atual["amostras"]) > 1 and atual["amostras"][1][0] <= agora - recente:
+                atual["amostras"].pop(0)
+            novos[nome] = atual
+    return novos
+
+
+def ritmo_limite(amostras, media, recente, inicio, agora):
+    """% por segundo no trecho recente; com pouca observação, puxa para a média da janela."""
+    desde = agora - recente
+    if not amostras or inicio >= desde:
+        return media
+    observado = agora - max(desde, amostras[0][0])
+    if observado <= 0:
+        return media
+    base = [pct for quando, pct in amostras if quando <= desde] or [amostras[0][1]]
+    peso = observado / recente
+    return peso * (amostras[-1][1] - base[-1]) / observado + (1 - peso) * media
 
 
 def ritmo_custo(amostras, agora):
@@ -268,15 +315,16 @@ def ritmo_contexto(contextos):
     return median(aumentos) if len(aumentos) >= 3 else None
 
 
-def projecao(pct, zera, janela, agora):
+def projecao(pct, zera, janela, agora, amostras=(), recente=0):
     """(fração da janela já passada, uso previsto no fim, hora em que chega a 100%)."""
     passada = 1 - (zera - agora) / janela
     if not 0 < passada <= 1:
         return None, None, None
     if passada < 0.05 or pct <= 0:    # cedo demais para projetar
         return passada, None, None
-    previsto = pct / passada
-    esgota = zera - janela + janela * passada * 100 / pct
+    ritmo = ritmo_limite(amostras, pct / (passada * janela), recente, zera - janela, agora)
+    previsto = pct + ritmo * (zera - agora)
+    esgota = agora + (100 - pct) / ritmo if ritmo > 0 else zera
     return passada, previsto, esgota if agora < esgota < zera else None
 
 
@@ -330,13 +378,14 @@ def fraco(texto):
     return cor(GELO_600, texto)
 
 
-def linha_limite(nome, dados, janela, tamanho, agora):
+def linha_limite(nome, dados, janela, recente, tamanho, agora):
     pct, zera = pega(dados, "used_percentage"), pega(dados, "resets_at")
     if pct is None:
         return None
     passada = previsto = esgota = None
     if zera:
-        passada, previsto, esgota = projecao(pct, zera, janela, agora)
+        passada, previsto, esgota = projecao(
+            pct, zera, janela, agora, pega(dados, "amostras", padrao=()), recente)
     tom = cor_nivel(pct)
     partes = [rotulo(nome) + barra(pct, tamanho, tom, passada) + " " + cor(tom, f"{pct:3.0f}%")]
     if esgota:
@@ -383,8 +432,8 @@ def painel(dados, historico, info_git, colunas, agora):
     ])
 
     limites = pega(dados, "rate_limits", padrao={})
-    linhas.append(linha_limite(T["limite_5h"], pega(limites, "five_hour"), 5 * HORA, tamanho, agora))
-    linhas.append(linha_limite(T["limite_7d"], pega(limites, "seven_day"), 7 * 86400, tamanho, agora))
+    linhas.append(linha_limite(T["limite_5h"], pega(limites, "five_hour"), *JANELAS["five_hour"], tamanho, agora))
+    linhas.append(linha_limite(T["limite_7d"], pega(limites, "seven_day"), *JANELAS["seven_day"], tamanho, agora))
 
     custo = pega(dados, "cost", "total_cost_usd", padrao=0)
     total = pega(dados, "cost", "total_duration_ms", padrao=0) / 1000
@@ -447,6 +496,23 @@ def painel(dados, historico, info_git, colunas, agora):
     return "\n".join(filter(None, (montar(linha, limite) for linha in linhas if linha)))
 
 
+def compartilhar_limites(dados, anteriores, estado, agora):
+    """Troca os limites de `dados` pelos mais atuais entre as sessões. Devolve a leitura original."""
+    lidos = pega(dados, "rate_limits")
+    if not lidos:
+        return anteriores
+    # Quem separa contas usa CLAUDE_CONFIG_DIR; cada uma tem os próprios limites.
+    conta = os.environ.get("CLAUDE_CONFIG_DIR", "")
+    arquivo = os.path.join(estado, f"limites-{chave(conta)}.json")
+    limites = atualizar_limites(ler_json(arquivo), lidos, anteriores, agora)
+    gravar_json(arquivo, limites)
+    dados["rate_limits"] = {**lidos, **{
+        nome: {"used_percentage": limite["amostras"][-1][1], "resets_at": limite["zera"],
+               "amostras": limite["amostras"]} for nome, limite in limites.items()}}
+    return {nome: [pega(lidos, nome, "used_percentage"), pega(lidos, nome, "resets_at")]
+            for nome in JANELAS if pega(lidos, nome)}
+
+
 def publicar_limites(dados, agora):
     """Foto dos limites na pasta temporária: sessões leem para pausar antes de estourar."""
     foto = {nome: {campo: pega(dados, "rate_limits", nome, campo)
@@ -465,9 +531,11 @@ def main():
         estado = pasta_estado()
         arquivo = os.path.join(estado, f"sessao-{chave(dados.get('session_id', ''))}.json")
         novo = not os.path.exists(arquivo)
+        guardado = ler_json(arquivo)
         historico = atualizar_historico(
-            ler_json(arquivo), pega(dados, "cost", "total_cost_usd", padrao=0),
+            guardado, pega(dados, "cost", "total_cost_usd", padrao=0),
             pega(dados, "context_window", "total_input_tokens", padrao=0), agora)
+        historico["limites"] = compartilhar_limites(dados, guardado.get("limites") or {}, estado, agora)
         gravar_json(arquivo, historico)
         if novo:
             limpar_antigos(estado, agora)

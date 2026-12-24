@@ -1,0 +1,14 @@
+{
+  "name": "vaula-statusline",
+  "displayName": "Vaula Statusline",
+  "version": "1.0.0",
+  "description": "Status line with context, rate-limit forecast, cost and cache charts, in English and Portuguese. Statusline com contexto, previsão dos limites, custo e cache em gráficos.",
+  "author": {
+    "name": "Vaula Tecnologia",
+    "url": "https://github.com/Vaula-Tecnologia"
+  },
+  "homepage": "https://github.com/Vaula-Tecnologia/vaula-statusline",
+  "repository": "https://github.com/Vaula-Tecnologia/vaula-statusline",
+  "license": "MIT",
+  "keywords": ["statusline", "rate-limits", "cost", "context", "pt-br"]
+}
